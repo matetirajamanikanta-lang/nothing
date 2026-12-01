@@ -1,0 +1,356 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Motor Monitoring Dashboard</title>
+
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+
+  <style>
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      padding: 18px;
+      background: #10131b;
+      color: #f4f4f5;
+      font-family: Arial, sans-serif;
+    }
+
+    header { margin-bottom: 22px; }
+
+    h1 {
+      font-size: 24px;
+      margin-bottom: 6px;
+    }
+
+    .subtitle, .muted {
+      color: #a1a1aa;
+      font-size: 13px;
+    }
+
+    .status {
+      display: inline-block;
+      margin-top: 10px;
+      padding: 7px 12px;
+      border-radius: 20px;
+      background: #27272a;
+      font-size: 12px;
+    }
+
+    .cards {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+      gap: 12px;
+      margin: 20px 0;
+    }
+
+    .card, .panel {
+      background: #1c202b;
+      border: 1px solid #303545;
+      border-radius: 14px;
+      padding: 16px;
+    }
+
+    .card h3 {
+      color: #a1a1aa;
+      font-size: 13px;
+      font-weight: normal;
+      margin: 0 0 12px;
+    }
+
+    .value {
+      font-size: 23px;
+      font-weight: bold;
+    }
+
+    .unit {
+      font-size: 12px;
+      color: #a1a1aa;
+    }
+
+    .panel { margin-bottom: 16px; }
+
+    .panel h2 {
+      font-size: 17px;
+      margin: 0 0 16px;
+    }
+
+    .chart-container {
+      position: relative;
+      height: 250px;
+    }
+
+    .table-wrapper { overflow-x: auto; }
+
+    table {
+      width: 100%;
+      min-width: 620px;
+      border-collapse: collapse;
+      font-size: 12px;
+    }
+
+    th, td {
+      text-align: left;
+      padding: 11px 8px;
+      border-bottom: 1px solid #303545;
+      white-space: nowrap;
+    }
+
+    th { color: #a1a1aa; }
+
+    footer {
+      color: #71717a;
+      font-size: 12px;
+      text-align: center;
+      padding: 15px 0;
+    }
+  </style>
+</head>
+
+<body>
+  <header>
+    <h1>Motor Monitoring</h1>
+    <div class="subtitle">ESP32 sensor monitoring dashboard</div>
+    <div class="status" id="connectionStatus">Connecting...</div>
+    <p class="muted" id="lastUpdated">Waiting for readings...</p>
+  </header>
+
+  <section class="cards">
+    <div class="card">
+      <h3>Temperature</h3>
+      <div class="value" id="temperature">--</div>
+      <span class="unit">°C · DHT22</span>
+    </div>
+
+    <div class="card">
+      <h3>Humidity</h3>
+      <div class="value" id="humidity">--</div>
+      <span class="unit">% · DHT22</span>
+    </div>
+
+    <div class="card">
+      <h3>Vibration RMS</h3>
+      <div class="value" id="vibration">--</div>
+      <span class="unit">m/s² · bench test</span>
+    </div>
+
+    <div class="card">
+      <h3>Pressure</h3>
+      <div class="value" id="pressure">--</div>
+      <span class="unit">hPa · BMP280</span>
+    </div>
+
+    <div class="card">
+      <h3>Gas sensor ADC</h3>
+      <div class="value" id="gasAdc">--</div>
+      <span class="unit">Raw ADC reading</span>
+    </div>
+
+    <div class="card">
+      <h3>Gas sensor voltage</h3>
+      <div class="value" id="gasVoltage">--</div>
+      <span class="unit">V · GPIO34</span>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2>Temperature history</h2>
+    <div class="chart-container">
+      <canvas id="temperatureChart"></canvas>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2>Vibration RMS history</h2>
+    <div class="chart-container">
+      <canvas id="vibrationChart"></canvas>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2>Recent sensor readings</h2>
+    <div class="table-wrapper">
+      <table>
+        <thead>
+          <tr>
+            <th>Time</th>
+            <th>Temperature</th>
+            <th>Humidity</th>
+            <th>Vibration RMS</th>
+            <th>Pressure</th>
+            <th>Gas ADC</th>
+          </tr>
+        </thead>
+        <tbody id="readingsTable">
+          <tr><td colspan="6">Loading readings...</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <footer>ESP32 · Supabase · GitHub Pages</footer>
+
+  <script>
+    // Use the same Supabase project and publishable key as the ESP32.
+    const supabaseUrl =
+      "https://xgfonvkbjeulelisyshj.supabase.co";
+
+    const supabasePublishableKey =
+      "sb_publishable_TkBMTMjgyS9sLkXa9om_3w_UfW_k100";
+
+    const database = window.supabase.createClient(
+      supabaseUrl,
+      supabasePublishableKey
+    );
+
+    let temperatureChart;
+    let vibrationChart;
+
+    function displayValue(value, decimalPlaces = 2) {
+      if (value === null || value === undefined || !Number.isFinite(Number(value))) {
+        return "--";
+      }
+      return Number(value).toFixed(decimalPlaces);
+    }
+
+    function createCharts() {
+      temperatureChart = new Chart(
+        document.getElementById("temperatureChart"),
+        {
+          type: "line",
+          data: {
+            labels: [],
+            datasets: [{
+              label: "Temperature (°C)",
+              data: [],
+              borderColor: "#ef4444",
+              backgroundColor: "#ef444422",
+              fill: true,
+              tension: 0.3
+            }]
+          },
+          options: {
+            responsive: true,
+            maintainAspectRatio: false
+          }
+        }
+      );
+
+      vibrationChart = new Chart(
+        document.getElementById("vibrationChart"),
+        {
+          type: "line",
+          data: {
+            labels: [],
+            datasets: [{
+              label: "Total vibration RMS (m/s²)",
+              data: [],
+              borderColor: "#f59e0b",
+              tension: 0.3
+            }]
+          },
+          options: {
+            responsive: true,
+            maintainAspectRatio: false
+          }
+        }
+      );
+    }
+
+    async function loadSensorReadings() {
+      const { data, error } = await database
+        .from("motor_readings")
+        .select(`
+          id,
+          created_at,
+          temperature_c,
+          humidity_pct,
+          vibration_total_rms,
+          pressure_hpa,
+          gas_adc_value,
+          gas_voltage
+        `)
+        .order("created_at", { ascending: false })
+        .limit(30);
+
+      if (error) {
+        document.getElementById("connectionStatus").textContent =
+          "Database error: " + error.message;
+        console.error(error);
+        return;
+      }
+
+      document.getElementById("connectionStatus").textContent =
+        "Connected to Supabase";
+
+      if (!data || data.length === 0) {
+        document.getElementById("lastUpdated").textContent =
+          "No readings received yet.";
+        return;
+      }
+
+      const latestReading = data[0];
+
+      document.getElementById("temperature").textContent =
+        displayValue(latestReading.temperature_c);
+
+      document.getElementById("humidity").textContent =
+        displayValue(latestReading.humidity_pct);
+
+      document.getElementById("vibration").textContent =
+        displayValue(latestReading.vibration_total_rms, 4);
+
+      document.getElementById("pressure").textContent =
+        displayValue(latestReading.pressure_hpa);
+
+      document.getElementById("gasAdc").textContent =
+        displayValue(latestReading.gas_adc_value, 0);
+
+      document.getElementById("gasVoltage").textContent =
+        displayValue(latestReading.gas_voltage, 3);
+
+      document.getElementById("lastUpdated").textContent =
+        "Last reading: " +
+        new Date(latestReading.created_at).toLocaleString();
+
+      const chronologicalReadings = [...data].reverse();
+
+      const chartLabels = chronologicalReadings.map(reading =>
+        new Date(reading.created_at).toLocaleTimeString()
+      );
+
+      temperatureChart.data.labels = chartLabels;
+      temperatureChart.data.datasets[0].data =
+        chronologicalReadings.map(reading => reading.temperature_c);
+      temperatureChart.update();
+
+      vibrationChart.data.labels = chartLabels;
+      vibrationChart.data.datasets[0].data =
+        chronologicalReadings.map(reading => reading.vibration_total_rms);
+      vibrationChart.update();
+
+      document.getElementById("readingsTable").innerHTML =
+        data.map(reading => `
+          <tr>
+            <td>${new Date(reading.created_at).toLocaleString()}</td>
+            <td>${displayValue(reading.temperature_c)} °C</td>
+            <td>${displayValue(reading.humidity_pct)} %</td>
+            <td>${displayValue(reading.vibration_total_rms, 4)}</td>
+            <td>${displayValue(reading.pressure_hpa)} hPa</td>
+            <td>${displayValue(reading.gas_adc_value, 0)}</td>
+          </tr>
+        `).join("");
+    }
+
+    createCharts();
+    loadSensorReadings();
+
+    // Refresh the dashboard every 5 seconds.
+    setInterval(loadSensorReadings, 5000);
+  </script>
+</body>
+</html>
